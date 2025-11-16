@@ -9,9 +9,11 @@ import UserMenu from '../../components/UserMenu'
 import { format, addDays, startOfWeek } from 'date-fns'
 
 interface Group {
-  id: string;
+  _id: string;
+  id?: string;
   name: string;
   members: Array<{
+    _id?: string;
     id: string;
     name: string;
     picture?: string;
@@ -32,17 +34,23 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(false)
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [userName, setUserName] = useState('User')
+  const [userEmail, setUserEmail] = useState('')
+  const [userPicture, setUserPicture] = useState('')
+  const [calendarEvents, setCalendarEvents] = useState<any[]>([])
 
   // Fetch user data
   useEffect(() => {
     const fetchUserData = async () => {
       try {
-        const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'}/api/auth/user`, {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'
+        const response = await fetch(`${backendUrl}/api/auth/user`, {
           credentials: 'include'
         })
         if (response.ok) {
           const data = await response.json()
           setUserName(data.name || data.email?.split('@')[0] || 'User')
+          setUserEmail(data.email || '')
+          setUserPicture(data.picture || '')
         }
       } catch (error) {
         console.error('Failed to fetch user data:', error)
@@ -52,33 +60,27 @@ export default function Dashboard() {
     fetchUserData()
   }, [])
 
-  // Mock data for development
+  // Fetch groups from API
   useEffect(() => {
-    // Simulate API call
-    const mockGroups: Group[] = [
-      {
-        id: '1',
-        name: 'College Friends',
-        members: [
-          { id: '1', name: 'John Doe', picture: '/api/placeholder/32/32' },
-          { id: '2', name: 'Jane Smith', picture: '/api/placeholder/32/32' },
-          { id: '3', name: 'Mike Johnson', picture: '/api/placeholder/32/32' }
-        ]
-      },
-      {
-        id: '2',
-        name: 'Work Team',
-        members: [
-          { id: '1', name: 'John Doe', picture: '/api/placeholder/32/32' },
-          { id: '4', name: 'Sarah Wilson', picture: '/api/placeholder/32/32' }
-        ]
+    const fetchGroups = async () => {
+      try {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'
+        const response = await fetch(`${backendUrl}/api/groups`, {
+          credentials: 'include'
+        })
+        if (response.ok) {
+          const data = await response.json()
+          setGroups(data)
+          if (data.length > 0) {
+            setSelectedGroup(data[0]._id)
+          }
+        }
+      } catch (error) {
+        console.error('Failed to fetch groups:', error)
       }
-    ]
-    
-    setGroups(mockGroups)
-    if (mockGroups.length > 0) {
-      setSelectedGroup(mockGroups[0].id)
     }
+
+    fetchGroups()
   }, [])
 
   useEffect(() => {
@@ -90,21 +92,16 @@ export default function Dashboard() {
   const fetchGroupAvailability = async (groupId: string) => {
     setLoading(true)
     try {
-      // Mock free time slots for development
-      const mockFreeSlots: FreeSlot[] = [
-        {
-          start: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(), // Day after tomorrow
-          end: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000).toISOString(),
-          duration: 120
-        },
-        {
-          start: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString(), // 4 days from now
-          end: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000 + 3 * 60 * 60 * 1000).toISOString(),
-          duration: 180
-        }
-      ]
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'
+      const response = await fetch(`${backendUrl}/api/calendar/group/${groupId}/availability`, {
+        credentials: 'include'
+      })
       
-      setFreeSlots(mockFreeSlots)
+      if (response.ok) {
+        const data = await response.json()
+        setFreeSlots(data.freeSlots || [])
+        setCalendarEvents(data.events || [])
+      }
     } catch (error) {
       console.error('Failed to fetch group availability:', error)
     } finally {
@@ -112,17 +109,92 @@ export default function Dashboard() {
     }
   }
 
-  const selectedGroupData = groups.find(g => g.id === selectedGroup)
+  const selectedGroupData = groups.find(g => g._id === selectedGroup)
 
-  const handleCreateGroup = (groupName: string) => {
-    const newGroup: Group = {
-      id: (groups.length + 1).toString(),
-      name: groupName,
-      members: []
+  const handleCreateGroup = async (groupName: string, emails: string[]) => {
+    try {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'
+      
+      // Create the group
+      const groupRes = await fetch(`${backendUrl}/api/groups`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ name: groupName, description: '' })
+      })
+      
+      if (!groupRes.ok) {
+        throw new Error('Failed to create group')
+      }
+
+      const newGroup = await groupRes.json()
+
+      // Add members by email
+      for (const email of emails) {
+        const inviteRes = await fetch(`${backendUrl}/api/groups/${newGroup._id}/invite`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ email })
+        })
+        
+        if (!inviteRes.ok) {
+          console.error(`Failed to add ${email} to group`)
+        }
+      }
+
+      // Fetch updated groups
+      const groupsRes = await fetch(`${backendUrl}/api/groups`, {
+        credentials: 'include'
+      })
+      
+      if (groupsRes.ok) {
+        const updatedGroups = await groupsRes.json()
+        setGroups(updatedGroups)
+        setSelectedGroup(newGroup._id)
+      }
+      
+      setIsCreateModalOpen(false)
+    } catch (error) {
+      console.error('Failed to create group:', error)
+      throw error
     }
-    setGroups([...groups, newGroup])
-    setSelectedGroup(newGroup.id)
-    setIsCreateModalOpen(false)
+  }
+
+  const handleDeleteGroup = async (groupId: string) => {
+    if (!window.confirm('Are you sure you want to delete this group? You will be removed from it.')) {
+      return
+    }
+
+    try {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000'
+      const response = await fetch(`${backendUrl}/api/groups/${groupId}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      })
+
+      if (!response.ok) {
+        throw new Error('Failed to delete group')
+      }
+
+      // Fetch updated groups
+      const groupsRes = await fetch(`${backendUrl}/api/groups`, {
+        credentials: 'include'
+      })
+      
+      if (groupsRes.ok) {
+        const updatedGroups = await groupsRes.json()
+        setGroups(updatedGroups)
+        if (updatedGroups.length > 0) {
+          setSelectedGroup(updatedGroups[0]._id)
+        } else {
+          setSelectedGroup(null)
+        }
+      }
+    } catch (error) {
+      console.error('Failed to delete group:', error)
+      alert('Failed to delete group')
+    }
   }
 
   const handleLogout = () => {
@@ -136,7 +208,7 @@ export default function Dashboard() {
         <div className="max-w-7xl mx-auto px-6 py-4">
           <div className="flex justify-between items-center">
             <h1 className="text-2xl font-bold font-montserrat">hang</h1>
-            <UserMenu userName={userName} onLogout={handleLogout} />
+            <UserMenu userName={userName} userEmail={userEmail} userPicture={userPicture} onLogout={handleLogout} />
           </div>
         </div>
       </div>
@@ -154,16 +226,10 @@ export default function Dashboard() {
           <div className="flex-1">
             {selectedGroupData ? (
               <div>
-                <h3 className="text-lg font-bold text-black mb-2 font-montserrat">
-                  {selectedGroupData.name} Calendar
-                </h3>
-                <p className="text-sm text-gray-600 mb-6">
-                  Showing availability for {selectedGroupData.members.length} members
-                </p>
-                
                 <CalendarView
                   group={selectedGroupData}
                   freeSlots={freeSlots}
+                  events={calendarEvents}
                   loading={loading}
                 />
               </div>
@@ -187,29 +253,50 @@ export default function Dashboard() {
               </button>
               <div className="space-y-2">
                 {groups.map((group) => (
-                  <button
-                    key={group.id}
-                    onClick={() => setSelectedGroup(group.id)}
-                    style={{
-                      borderColor: selectedGroup === group.id ? '#0d1321' : '#3e5c76'
-                    }}
-                    className="w-full text-left flex flex-col items-start p-3 rounded-lg border-2 transition-all"
-                  >
-                    <div className="font-semibold" style={{ color: '#0d1321' }}>{group.name}</div>
-                    <div className="text-xs mt-1" style={{ color: '#3e5c76' }}>{group.members.length} members</div>
-                    <div className="flex -space-x-1 mt-2">
-                      {group.members.slice(0, 3).map((member) => (
-                        <div
-                          key={member.id}
-                          style={{ backgroundColor: '#3e5c76' }}
-                          className="w-5 h-5 rounded-full border border-white flex items-center justify-center text-xs font-medium text-white"
-                          title={member.name}
-                        >
-                          {member.name.charAt(0).toUpperCase()}
-                        </div>
-                      ))}
-                    </div>
-                  </button>
+                  <div key={group._id} className="relative">
+                    <button
+                      onClick={() => setSelectedGroup(group._id)}
+                      style={{
+                        borderColor: selectedGroup === group._id ? '#0d1321' : '#3e5c76'
+                      }}
+                      className="w-full text-left flex flex-col items-start p-3 rounded-lg border-2 transition-all"
+                    >
+                      <div className="font-semibold" style={{ color: '#0d1321' }}>{group.name}</div>
+                      <div className="text-xs mt-1" style={{ color: '#3e5c76' }}>{group.members.length} members</div>
+                      <div className="flex -space-x-1 mt-2">
+                        {group.members.slice(0, 3).map((member) => (
+                          <div
+                            key={member._id || member.id}
+                            className="w-5 h-5 rounded-full border border-white flex-shrink-0 overflow-hidden"
+                            title={member.name}
+                            style={{
+                              backgroundImage: member.picture ? `url('${member.picture}')` : 'none',
+                              backgroundSize: 'cover',
+                              backgroundPosition: 'center',
+                              backgroundColor: '#3e5c76',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: '10px',
+                              fontWeight: 'bold',
+                              color: 'white',
+                            }}
+                          >
+                            {!member.picture && member.name.charAt(0).toUpperCase()}
+                          </div>
+                        ))}
+                      </div>
+                    </button>
+                    <button
+                      onClick={() => handleDeleteGroup(group._id)}
+                      className="absolute top-2 right-2 text-red-600 hover:text-red-700 transition-colors"
+                      title="Delete group"
+                    >
+                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M9,3V4H4V6H5V19A2,2 0 0,0 7,21H17A2,2 0 0,0 19,19V6H20V4H15V3H9M7,6H17V19H7V6M9,8V17H11V8H9M13,8V17H15V8H13Z" />
+                      </svg>
+                    </button>
+                  </div>
                 ))}
               </div>
             </div>
@@ -237,9 +324,6 @@ export default function Dashboard() {
           ) : (
             <div style={{ color: '#3e5c76' }} className="text-sm">No mutual free time found</div>
           )}
-          <button style={{ backgroundColor: '#1d2d44', color: '#f0ebd8' }} className="px-3 py-1 text-sm rounded hover:opacity-90 font-medium transition-opacity">
-            Request Event
-          </button>
         </div>
       </div>
     </div>

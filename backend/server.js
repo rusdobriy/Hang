@@ -3,7 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const session = require('express-session');
-const mongoose = require('mongoose');
+const db = require('./db/database');
 const passport = require('passport');
 
 const app = express();
@@ -32,12 +32,7 @@ app.use(session({
 app.use(passport.initialize());
 app.use(passport.session());
 
-// Database connection
-if (process.env.MONGODB_URI) {
-  mongoose.connect(process.env.MONGODB_URI)
-    .then(() => console.log('MongoDB connected'))
-    .catch(err => console.error('MongoDB connection error:', err));
-}
+// Database connection (SQLite is initialized on require)
 
 // Routes
 app.get('/api/health', (req, res) => {
@@ -49,6 +44,9 @@ app.use('/api/auth', require('./routes/auth'));
 
 // Calendar routes
 app.use('/api/calendar', require('./routes/calendar'));
+
+// Groups routes
+app.use('/api/groups', require('./routes/groups'));
 
 // Error handling middleware
 app.use((err, req, res, next) => {

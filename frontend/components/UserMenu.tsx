@@ -5,10 +5,11 @@ import { useState, useRef, useEffect } from 'react'
 interface UserMenuProps {
   userName?: string
   userEmail?: string
+  userPicture?: string
   onLogout: () => void
 }
 
-export default function UserMenu({ userName = 'User', userEmail, onLogout }: UserMenuProps) {
+export default function UserMenu({ userName = 'User', userEmail, userPicture, onLogout }: UserMenuProps) {
   const [isOpen, setIsOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -42,8 +43,17 @@ export default function UserMenu({ userName = 'User', userEmail, onLogout }: Use
         className="flex items-center gap-2 px-4 py-2 rounded-lg transition-colors"
         style={{ color: '#f0ebd8' }}
       >
-        <div style={{ backgroundColor: '#f0ebd8', color: '#0d1321' }} className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm">
-          {userName.charAt(0).toUpperCase()}
+        <div
+          className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm overflow-hidden"
+          style={{
+            backgroundImage: userPicture ? `url('${userPicture}')` : 'none',
+            backgroundSize: 'cover',
+            backgroundPosition: 'center',
+            backgroundColor: '#f0ebd8',
+            color: '#0d1321',
+          }}
+        >
+          {!userPicture && userName.charAt(0).toUpperCase()}
         </div>
         <span className="font-medium hidden sm:inline">{userName}</span>
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -68,12 +78,6 @@ export default function UserMenu({ userName = 'User', userEmail, onLogout }: Use
               className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
             >
               Dashboard
-            </a>
-            <a
-              href="#"
-              className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
-            >
-              Settings
             </a>
             <a
               href="#"

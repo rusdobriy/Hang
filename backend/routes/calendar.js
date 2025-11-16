@@ -16,9 +16,9 @@ const requireAuth = (req, res, next) => {
 // Get user's calendar events
 router.get('/events', requireAuth, async (req, res) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = User.findById(req.user.id);
     
-    if (!user.accessToken) {
+    if (!user || !user.accessToken) {
       return res.status(401).json({ message: 'Calendar access not authorized' });
     }
 
@@ -33,28 +33,65 @@ router.get('/events', requireAuth, async (req, res) => {
       refresh_token: user.refreshToken
     });
 
+    // Try to refresh token if needed
+    try {
+      const { credentials } = await oauth2Client.refreshAccessToken();
+      oauth2Client.setCredentials(credentials);
+      
+      // Update user tokens in database
+      if (credentials.access_token) {
+        User.update(user.id, {
+          accessToken: credentials.access_token,
+          refreshToken: credentials.refresh_token || user.refreshToken
+        });
+        console.log('Access token refreshed successfully');
+      }
+    } catch (refreshError) {
+      console.log('Token refresh not needed or failed:', refreshError.message);
+    }
+
     const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
     
+    // Get events from start of today to 7 days from now
     const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
     const weekFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    console.log('Fetching events from:', startOfToday.toISOString(), 'to:', weekFromNow.toISOString());
 
     const response = await calendar.events.list({
       calendarId: 'primary',
-      timeMin: now.toISOString(),
+      timeMin: startOfToday.toISOString(),
       timeMax: weekFromNow.toISOString(),
-      maxResults: 50,
+      maxResults: 100,
       singleEvents: true,
       orderBy: 'startTime',
     });
 
-    const events = response.data.items.map(event => ({
+    console.log('Google Calendar API returned', response.data.items?.length || 0, 'events');
+    
+    if (response.data.items && response.data.items.length > 0) {
+      console.log('\nRaw event data from Google:');
+      response.data.items.forEach((event, idx) => {
+        console.log(`Event ${idx + 1}:`, {
+          id: event.id,
+          summary: event.summary,
+          start: event.start,
+          end: event.end
+        });
+      });
+    }
+
+    const events = response.data.items ? response.data.items.map(event => ({
       id: event.id,
-      title: event.summary,
+      title: event.summary || 'Untitled',
       start: event.start.dateTime || event.start.date,
       end: event.end.dateTime || event.end.date,
       description: event.description
-    }));
+    })) : [];
 
+    console.log('\nMapped events:', JSON.stringify(events, null, 2));
+    console.log('\nReturning', events.length, 'events to client');
     res.json(events);
   } catch (error) {
     console.error('Calendar API error:', error);
@@ -67,14 +104,16 @@ router.get('/group/:groupId/availability', requireAuth, async (req, res) => {
   try {
     const { groupId } = req.params;
     
-    const group = await Group.findById(groupId).populate('members');
+    const group = Group.findById(groupId);
     
     if (!group) {
       return res.status(404).json({ message: 'Group not found' });
     }
 
+    group.populate('members');
+
     // Check if user is member of the group
-    const isMember = group.members.some(member => member._id.toString() === req.user.id);
+    const isMember = group.members.some(member => String(member._id || member.id) === String(req.user.id));
     if (!isMember) {
       return res.status(403).json({ message: 'Access denied' });
     }
@@ -86,44 +125,74 @@ router.get('/group/:groupId/availability', requireAuth, async (req, res) => {
       process.env.GOOGLE_REDIRECT_URI
     );
 
+    console.log(`\nFetching events for group: ${group.name} with ${group.members.length} members`);
+    
     // Get events for each member
     for (const member of group.members) {
+      console.log(`\nProcessing member: ${member.name}`);
+      
       if (member.accessToken) {
         oauth2Client.setCredentials({
           access_token: member.accessToken,
           refresh_token: member.refreshToken
         });
 
+        try {
+          const { credentials } = await oauth2Client.refreshAccessToken();
+          oauth2Client.setCredentials(credentials);
+          
+          User.findByIdAndUpdate(member._id || member.id, {
+            accessToken: credentials.access_token,
+            refreshToken: credentials.refresh_token || member.refresh_token
+          });
+        } catch (refreshError) {
+          console.log(`Token refresh not needed for ${member.name}:`, refreshError.message);
+        }
+
         const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
         
         const now = new Date();
+        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
         const weekFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+        console.log(`Fetching ${member.name}'s events from ${startOfToday.toISOString()} to ${weekFromNow.toISOString()}`);
 
         try {
           const response = await calendar.events.list({
             calendarId: 'primary',
-            timeMin: now.toISOString(),
+            timeMin: startOfToday.toISOString(),
             timeMax: weekFromNow.toISOString(),
-            maxResults: 50,
+            maxResults: 100,
             singleEvents: true,
             orderBy: 'startTime',
           });
 
-          const memberEvents = response.data.items.map(event => ({
-            id: event.id,
-            title: event.summary,
-            start: event.start.dateTime || event.start.date,
-            end: event.end.dateTime || event.end.date,
-            userId: member._id,
-            userName: member.name
-          }));
+          console.log(`${member.name} has ${response.data.items?.length || 0} events`);
 
-          groupEvents.push(...memberEvents);
+          if (response.data.items) {
+            const memberEvents = response.data.items.map(event => ({
+              id: event.id,
+              title: event.summary || 'Untitled',
+              start: event.start.dateTime || event.start.date,
+              end: event.end.dateTime || event.end.date,
+              userId: String(member._id || member.id),
+              userName: member.name,
+              userEmail: member.email
+            }));
+
+            console.log(`Adding ${memberEvents.length} events from ${member.name}`);
+            groupEvents.push(...memberEvents);
+          }
         } catch (error) {
-          console.error(`Failed to fetch calendar for ${member.name}:`, error);
+          console.error(`Failed to fetch calendar for ${member.name}:`, error.message);
         }
+      } else {
+        console.log(`${member.name} has no access token - skipping`);
       }
     }
+    
+    console.log(`\nTotal events collected: ${groupEvents.length}`);
+    console.log('All events:', JSON.stringify(groupEvents, null, 2));
 
     // Find free time slots (simplified algorithm)
     const freeSlots = findFreeTimeSlots(groupEvents, group.members.length);
@@ -131,7 +200,13 @@ router.get('/group/:groupId/availability', requireAuth, async (req, res) => {
     res.json({
       groupId,
       groupName: group.name,
-      members: group.members.map(m => ({ id: m._id, name: m.name, picture: m.picture })),
+      members: group.members.map(m => ({ 
+        _id: String(m._id || m.id), 
+        id: String(m._id || m.id), 
+        name: m.name,
+        email: m.email,
+        picture: m.picture 
+      })),
       events: groupEvents,
       freeSlots
     });
